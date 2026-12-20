@@ -1,0 +1,24 @@
+{
+  "name": "kestrel-model-qwen38",
+  "packageVersion": "1.0.0",
+  "abiMajor": 1,
+  "abiMinor": 0,
+  "modelFamily": "qwen4_exp",
+  "architecture": "Qwen4ExpForConditionalGeneration",
+  "capabilities": [
+    "quantized_weights",
+    "qsa",
+    "tokenizer",
+    "chat",
+    "tools",
+    "reasoning",
+    "vision"
+  ],
+  "library": {
+    "windowsX64": "kestrel_model_qwen38.dll",
+    "linuxX64": "libkestrel_model_qwen38.so",
+    "linuxArm64": "libkestrel_model_qwen38.so",
+    "macosArm64": "libkestrel_model_qwen38.dylib"
+  },
+  "runtimeDependencies": []
+}
