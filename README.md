@@ -4,6 +4,13 @@ Qwen3.8-Flash-Next model package for **Kestrel Inference Runtime** (Model Packag
 
 Qwen3.8-Flash-Next package reusing the pinned `kestrel-model-qwen4` runtime crate with its own manifest/identity and Model ABI v1.0 entry points.
 
+## Backing budgets
+
+The adapter forwards `tierRamMb`, `tierSsdMb` and `tierStoreDir` to budget-aware
+Qwen4 engines. A build using the older v1.0.0 runtime rejects these options.
+For the local implementation run `bash scripts/linked.sh ../kestrel-model-qwen38 build`
+from the adjacent kestrel-core checkout.
+
 ## Build & test
 
 ```bash

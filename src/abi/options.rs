@@ -30,10 +30,18 @@ pub(super) struct BaseCreateConfig {
     pub(super) kv_blocks_override: Option<usize>,
 }
 
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct Backing {
+    pub ram: Option<u64>,
+    pub ssd: Option<u64>,
+    pub root: Option<PathBuf>,
+}
+
 pub(super) fn parse_engine_config(
     base: BaseCreateConfig,
     options_json: &[u8],
-) -> Result<Qwen4EngineConfig, String> {
+) -> Result<(Qwen4EngineConfig, Backing), String> {
+    let mut backing = Backing::default();
     let options = parse_options_object(options_json)?;
     let mut prefill_chunk_tokens: Option<usize> = None;
     let mut prefix_state_slots: Option<usize> = None;
@@ -50,6 +58,9 @@ pub(super) fn parse_engine_config(
 
     for (key, value) in &options {
         match key.as_str() {
+            "tierRamMb" => backing.ram = Some(mib_to_bytes(key, u64_option(key, value)?)?),
+            "tierSsdMb" => backing.ssd = Some(mib_to_bytes(key, u64_option(key, value)?)?),
+            "tierStoreDir" => backing.root = Some(path_option(key, value)?),
             "prefillChunkTokens" => {
                 prefill_chunk_tokens = Some(usize_option(key, value)?);
             }
@@ -103,12 +114,13 @@ pub(super) fn parse_engine_config(
         }
     }
 
-    if expert_store_dir.is_some() && expert_vram_mb.is_none() {
-        return Err("expertStoreDir requires expertVramMb".to_string());
-    }
-    if kv_store_dir.is_some() && kv_tier_ram_mb.is_none() {
-        return Err("kvStoreDir requires kvTierRamMb".to_string());
-    }
+    let tier_configs = resolve_tiers(
+        expert_vram_mb,
+        expert_store_dir,
+        kv_tier_ram_mb,
+        kv_store_dir,
+        kv_quant,
+    )?;
 
     let load_options = if dense_quant.is_some() || expert_quant.is_some() {
         Some(Qwen4LoadOptions {
@@ -119,17 +131,57 @@ pub(super) fn parse_engine_config(
         None
     };
 
+    Ok((
+        Qwen4EngineConfig {
+            max_context: base.max_context,
+            max_sequences: base.max_sequences,
+            block_size: base.block_size,
+            compute_dtype: base.compute_dtype,
+            kv_blocks_override: base.kv_blocks_override,
+            dflash2_model_dir: None,
+            prefill_chunk_tokens: prefill_chunk_tokens.unwrap_or(DEFAULT_PREFILL_CHUNK_TOKENS),
+            prefix_state_slots: prefix_state_slots.unwrap_or(DEFAULT_PREFIX_STATE_SLOTS),
+            radix_eviction_policy: radix_eviction_policy.unwrap_or_default(),
+            hybrid_checkpoints_level: hybrid_checkpoints_level.unwrap_or_default(),
+            post_load_vram_reserve_bytes: vram_reserve_bytes
+                .unwrap_or(DEFAULT_POST_LOAD_VRAM_RESERVE_BYTES),
+            runtime: Qwen4RuntimeOptions {
+                load_options,
+                tier_configs,
+                dflash2_load_options: None,
+            },
+        },
+        backing,
+    ))
+}
+
+type Tiers = (Option<Qwen4OffloadConfig>, Option<Qwen4KvTierConfig>);
+
+fn resolve_tiers(
+    expert_vram_mb: Option<u64>,
+    expert_store_dir: Option<PathBuf>,
+    kv_tier_ram_mb: Option<u64>,
+    kv_store_dir: Option<PathBuf>,
+    kv_quant: Option<Qwen4KvQuant>,
+) -> Result<Option<Tiers>, String> {
+    if expert_store_dir.is_some() && expert_vram_mb.is_none() {
+        return Err("expertStoreDir requires expertVramMb".to_string());
+    }
+    if kv_store_dir.is_some() && kv_tier_ram_mb.is_none() {
+        return Err("kvStoreDir requires kvTierRamMb".to_string());
+    }
+
     let offload = match expert_vram_mb {
         Some(mb) => Some(Qwen4OffloadConfig {
             vram_cache_bytes: mib_to_bytes("expertVramMb", mb)?,
-            store_dir: expert_store_dir.take(),
+            store_dir: expert_store_dir,
         }),
         None => None,
     };
     let kv_tier = match kv_tier_ram_mb {
         Some(mb) => Some(Qwen4KvTierConfig {
             ram_cache_bytes: mib_to_bytes("kvTierRamMb", mb)?,
-            store_dir: kv_store_dir.take(),
+            store_dir: kv_store_dir,
             quant: kv_quant.unwrap_or_default(),
         }),
         None => None,
@@ -139,26 +191,7 @@ pub(super) fn parse_engine_config(
     } else {
         None
     };
-
-    Ok(Qwen4EngineConfig {
-        max_context: base.max_context,
-        max_sequences: base.max_sequences,
-        block_size: base.block_size,
-        compute_dtype: base.compute_dtype,
-        kv_blocks_override: base.kv_blocks_override,
-        dflash2_model_dir: None,
-        prefill_chunk_tokens: prefill_chunk_tokens.unwrap_or(DEFAULT_PREFILL_CHUNK_TOKENS),
-        prefix_state_slots: prefix_state_slots.unwrap_or(DEFAULT_PREFIX_STATE_SLOTS),
-        radix_eviction_policy: radix_eviction_policy.unwrap_or_default(),
-        hybrid_checkpoints_level: hybrid_checkpoints_level.unwrap_or_default(),
-        post_load_vram_reserve_bytes: vram_reserve_bytes
-            .unwrap_or(DEFAULT_POST_LOAD_VRAM_RESERVE_BYTES),
-        runtime: Qwen4RuntimeOptions {
-            load_options,
-            tier_configs,
-            dflash2_load_options: None,
-        },
-    })
+    Ok(tier_configs)
 }
 
 fn parse_options_object(options_json: &[u8]) -> Result<Map<String, Value>, String> {
@@ -244,7 +277,20 @@ mod tests {
     }
 
     fn parse(json: &str) -> Result<Qwen4EngineConfig, String> {
-        parse_engine_config(base(), json.as_bytes())
+        parse_engine_config(base(), json.as_bytes()).map(|pair| pair.0)
+    }
+
+    #[test]
+    fn backing_options_preserve_zero_and_bytes() {
+        let (_, budget) = parse_engine_config(
+            base(),
+            br#"{"tierRamMb":"0","tierSsdMb":68,"tierStoreDir":"cache"}"#,
+        )
+        .unwrap();
+        assert_eq!(budget.ram, Some(0));
+        assert_eq!(budget.ssd, Some(68 << 20));
+        assert_eq!(budget.root.as_deref(), Some(std::path::Path::new("cache")));
+        assert!(parse(r#"{"tierRamMb":18446744073709551615}"#).is_err());
     }
 
     #[test]
@@ -271,7 +317,9 @@ mod tests {
         assert!(config.runtime.tier_configs.is_none());
         assert!(config.runtime.dflash2_load_options.is_none());
 
-        let empty = parse_engine_config(base(), b"").expect("empty bytes options");
+        let empty = parse_engine_config(base(), b"")
+            .expect("empty bytes options")
+            .0;
         assert_eq!(empty, config);
     }
 
