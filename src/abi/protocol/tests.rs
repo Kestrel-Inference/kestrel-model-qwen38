@@ -646,6 +646,35 @@ fn protocol_model_info_and_tokenizer_roundtrip_over_abi() {
 }
 
 #[test]
+fn chat_render_reports_both_lengths_without_partial_writes() {
+    let open = OpenProtocol::new(TempModelDir::qwen38());
+    let request = br#"{"messages":[{"role":"user","content":"hello"}]}"#;
+    let rendered = chat_render_call(open.handle(), request);
+    assert_eq!(rendered.status, KESTREL_OK);
+    assert!(!rendered.tokens.is_empty() && !rendered.metadata.is_empty());
+    let mut args = empty_model_chat_args();
+    args.request_json = KestrelModelBytes {
+        data: request.as_ptr(),
+        length: request.len() as u64,
+    };
+    for short_tokens in [false, true] {
+        let mut tokens = vec![u32::MAX; rendered.tokens.len()];
+        let mut metadata = vec![0xff; rendered.metadata.len()];
+        let mut output = empty_model_chat_output();
+        output.tokens.data = tokens.as_mut_ptr();
+        output.tokens.capacity = tokens.len() as u64 - u64::from(short_tokens);
+        output.metadata_json.data = metadata.as_mut_ptr();
+        output.metadata_json.capacity = metadata.len() as u64 - u64::from(!short_tokens);
+        let status = unsafe { protocol_chat_render(open.handle(), &args, &mut output) };
+        assert_eq!(status, KESTREL_ERR_BUFFER_TOO_SMALL);
+        assert_eq!(output.tokens.length, tokens.len() as u64);
+        assert_eq!(output.metadata_json.length, metadata.len() as u64);
+        assert!(tokens.iter().all(|&token| token == u32::MAX));
+        assert!(metadata.iter().all(|&byte| byte == 0xff));
+    }
+}
+
+#[test]
 fn protocol_chat_render_uses_qwen38_template_defaults_stops_and_budget() {
     let open = OpenProtocol::new(TempModelDir::qwen38());
     let handle = open.handle();

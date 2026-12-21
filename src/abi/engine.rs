@@ -499,7 +499,7 @@ fn parse_request(
     }
     let prompt = copy_tokens(raw.prompt, raw.prompt_len)?;
     let stop_tokens = copy_tokens(raw.stop_tokens, raw.stop_len)?;
-    let media = super::helpers::copy_media_items(raw.media, raw.media_count, prompt.len())
+    let media = super::media::copy_media_items(raw.media, raw.media_count, prompt.len())
         .map_err(|_| KESTREL_ERR_INVALID_ARG)?;
     Ok(GenerateRequest {
         prompt,

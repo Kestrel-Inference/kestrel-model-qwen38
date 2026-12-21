@@ -8,6 +8,7 @@
 
 mod engine;
 mod helpers;
+mod media;
 mod options;
 mod protocol;
 
