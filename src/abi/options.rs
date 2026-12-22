@@ -126,6 +126,7 @@ pub(super) fn parse_engine_config(
         Some(Qwen4LoadOptions {
             dense: dense_quant.unwrap_or_default(),
             experts: expert_quant.unwrap_or_default(),
+            ..Default::default()
         })
     } else {
         None
@@ -149,6 +150,7 @@ pub(super) fn parse_engine_config(
                 load_options,
                 tier_configs,
                 dflash2_load_options: None,
+                ..Default::default()
             },
         },
         backing,
