@@ -19,8 +19,7 @@ use kestrel_engine::EngineError;
 use kestrel_model_abi::{
     KESTREL_MODEL_CAP_CHAT, KESTREL_MODEL_CAP_QSA, KESTREL_MODEL_CAP_QUANTIZED_WEIGHTS,
     KESTREL_MODEL_CAP_REASONING, KESTREL_MODEL_CAP_TOKENIZER, KESTREL_MODEL_CAP_TOOLS,
-    KESTREL_MODEL_CAP_VISION, KestrelModelApi, KestrelModelPlugin, KestrelModelPluginInfo,
-    KestrelStatus,
+    KESTREL_MODEL_CAP_VISION,
 };
 use kestrel_model_package::{EngineCreateParams, Package, PackageInfo};
 use kestrel_model_protocol::{ModelProtocol, ProtocolError};
@@ -120,36 +119,7 @@ impl Package for Qwen38Package {
     }
 }
 
-static MODEL_API: KestrelModelApi = kestrel_model_package::api::<Qwen38Package>();
-
-/// # Safety
-///
-/// `out` must be null or point to a writable `KestrelModelPluginInfo` whose
-/// first field (`struct_size`) is readable and whose size is at least
-/// `KESTREL_MODEL_PLUGIN_INFO_SIZE` when non-zero.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn kestrel_model_plugin_query_v1(
-    want_major: u32,
-    want_minor: u32,
-    out: *mut KestrelModelPluginInfo,
-) -> KestrelStatus {
-    unsafe { kestrel_model_package::query_v1::<Qwen38Package>(want_major, want_minor, out) }
-}
-
-/// # Safety
-///
-/// `plugin_out` and `api_out` must be valid writable out-pointers. On success
-/// the caller owns the returned plugin handle and must release it through
-/// `KestrelModelApi::plugin_release`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn kestrel_model_plugin_open_v1(
-    abi_major: u32,
-    abi_minor: u32,
-    plugin_out: *mut *mut KestrelModelPlugin,
-    api_out: *mut *const KestrelModelApi,
-) -> KestrelStatus {
-    unsafe { kestrel_model_package::open_v1(&MODEL_API, abi_major, abi_minor, plugin_out, api_out) }
-}
+kestrel_model_package::export_model_package!(Qwen38Package);
 
 #[cfg(test)]
 mod tests {
