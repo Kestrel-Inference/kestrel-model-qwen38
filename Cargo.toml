@@ -16,6 +16,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 kestrel-model-abi = { git = "https://github.com/Kestrel-Inference/kestrel-core.git", tag = "v1.0.0" }
+kestrel-model-package = { git = "https://github.com/Kestrel-Inference/kestrel-core.git", tag = "v1.0.0" }
 kestrel-model-protocol = { git = "https://github.com/Kestrel-Inference/kestrel-core.git", tag = "v1.0.0" }
 kestrel-model-qwen4 = { git = "https://github.com/Kestrel-Inference/kestrel-model-qwen4.git", tag = "v1.0.0", default-features = false }
 kestrel-engine = { git = "https://github.com/Kestrel-Inference/kestrel-core.git", tag = "v1.0.0" }

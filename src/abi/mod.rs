@@ -4,23 +4,31 @@
 //!
 //! This cdylib wraps the shared Qwen4-Exp engine, model and protocol behind
 //! the versioned model package C ABI with Qwen3.8 package identity. It
-//! contains no backend/vendor logic.
+//! contains no backend/vendor logic. The repeated ABI boundary code lives in
+//! `kestrel-model-package`; this file only supplies the Qwen3.8 package
+//! identity, engine loader and protocol constructor.
 
-mod engine;
-mod helpers;
-mod media;
 mod options;
+
+#[cfg(test)]
 mod protocol;
 
-use kestrel_model_abi::{
-    KESTREL_ERR_INVALID_ARG, KESTREL_ERR_UNSUPPORTED, KESTREL_MODEL_ABI_MAJOR,
-    KESTREL_MODEL_ABI_MINOR, KESTREL_MODEL_CAP_CHAT, KESTREL_MODEL_CAP_QSA,
-    KESTREL_MODEL_CAP_QUANTIZED_WEIGHTS, KESTREL_MODEL_CAP_REASONING, KESTREL_MODEL_CAP_TOKENIZER,
-    KESTREL_MODEL_CAP_TOOLS, KESTREL_MODEL_CAP_VISION, KESTREL_MODEL_PLUGIN_INFO_SIZE, KESTREL_OK,
-    KestrelModelApi, KestrelModelPlugin, KestrelModelPluginInfo, KestrelStatus,
-};
+use std::path::Path;
 
-use helpers::copy_fixed;
+use kestrel_engine::EngineError;
+use kestrel_model_abi::{
+    KESTREL_MODEL_CAP_CHAT, KESTREL_MODEL_CAP_QSA, KESTREL_MODEL_CAP_QUANTIZED_WEIGHTS,
+    KESTREL_MODEL_CAP_REASONING, KESTREL_MODEL_CAP_TOKENIZER, KESTREL_MODEL_CAP_TOOLS,
+    KESTREL_MODEL_CAP_VISION, KestrelModelApi, KestrelModelPlugin, KestrelModelPluginInfo,
+    KestrelStatus,
+};
+use kestrel_model_package::{EngineCreateParams, Package, PackageInfo};
+use kestrel_model_protocol::{ModelProtocol, ProtocolError};
+
+use kestrel_model_qwen4::engine::{Qwen4Engine, Qwen4EngineConfig};
+use kestrel_model_qwen4::protocol::Qwen4Protocol;
+
+use options::{BaseCreateConfig, parse_engine_config};
 
 const PLUGIN_NAME: &[u8] = b"kestrel-model-qwen38";
 const PACKAGE_VERSION: &[u8] = b"1.0.0";
@@ -35,31 +43,84 @@ const CAPABILITY_MASK: u64 = KESTREL_MODEL_CAP_QUANTIZED_WEIGHTS
     | KESTREL_MODEL_CAP_REASONING
     | KESTREL_MODEL_CAP_VISION;
 
-#[repr(C)]
-struct Qwen38PluginHandle {
-    _private: u8,
+// Rust selects the inherent method when linked to a budget-aware Qwen4 release.
+#[allow(
+    dead_code,
+    reason = "Only the pinned v1.0.0 runtime needs this compatibility check"
+)]
+trait LegacyBacking: Sized {
+    fn load_stages_with_backing(
+        backends: &[kestrel_engine::StageBackend],
+        model_dir: &Path,
+        config: Qwen4EngineConfig,
+        ram: Option<u64>,
+        ssd: Option<u64>,
+        root: Option<std::path::PathBuf>,
+    ) -> Result<Self, EngineError>;
 }
 
-static MODEL_API: KestrelModelApi = KestrelModelApi {
-    struct_size: kestrel_model_abi::KESTREL_MODEL_API_SIZE,
-    abi_major: KESTREL_MODEL_ABI_MAJOR,
-    abi_minor: KESTREL_MODEL_ABI_MINOR,
-    flags: 0,
-    plugin_release: Some(plugin_release),
-    engine_create: Some(engine::engine_create),
-    engine_destroy: Some(engine::engine_destroy),
-    engine_generate: Some(engine::engine_generate),
-    engine_stats: Some(engine::engine_stats),
-    protocol_create: Some(protocol::protocol_create),
-    protocol_destroy: Some(protocol::protocol_destroy),
-    protocol_model_info: Some(protocol::protocol_model_info),
-    protocol_tokenize: Some(protocol::protocol_tokenize),
-    protocol_detokenize: Some(protocol::protocol_detokenize),
-    protocol_chat_render: Some(protocol::protocol_chat_render),
-    protocol_output_parser_create: Some(protocol::protocol_output_parser_create),
-    output_parser_destroy: Some(protocol::output_parser_destroy),
-    output_parser_push: Some(protocol::output_parser_push),
-};
+impl LegacyBacking for Qwen4Engine {
+    fn load_stages_with_backing(
+        backends: &[kestrel_engine::StageBackend],
+        model_dir: &Path,
+        config: Qwen4EngineConfig,
+        ram: Option<u64>,
+        ssd: Option<u64>,
+        root: Option<std::path::PathBuf>,
+    ) -> Result<Self, EngineError> {
+        if ram.is_some() || ssd.is_some() || root.is_some() {
+            return Err(EngineError::Unsupported(
+                "Qwen4 runtime lacks backing budget support".into(),
+            ));
+        }
+        Self::load_stages(backends, model_dir, config)
+    }
+}
+
+pub(super) struct Qwen38Package;
+
+impl Package for Qwen38Package {
+    const INFO: PackageInfo = PackageInfo {
+        name: PLUGIN_NAME,
+        package_version: PACKAGE_VERSION,
+        model_family: MODEL_FAMILY,
+        architecture: MODEL_ARCHITECTURE,
+        capability_mask: CAPABILITY_MASK,
+    };
+    type Engine = Qwen4Engine;
+
+    fn load_engine(params: EngineCreateParams<'_>) -> Result<Qwen4Engine, EngineError> {
+        let (config, backing) = parse_engine_config(
+            BaseCreateConfig {
+                max_context: params.max_context,
+                max_sequences: params.max_sequences,
+                block_size: params.block_size,
+                compute_dtype: params.compute_dtype,
+                kv_blocks_override: params.kv_blocks_override,
+            },
+            params.options_json,
+        )
+        .map_err(EngineError::InvalidArgument)?;
+        let backend = kestrel_engine::StageBackend {
+            plugin_path: params.backend_plugin_path.to_path_buf(),
+            device_index: params.device_index,
+        };
+        Qwen4Engine::load_stages_with_backing(
+            &[backend],
+            params.model_dir,
+            config,
+            backing.ram,
+            backing.ssd,
+            backing.root,
+        )
+    }
+
+    fn create_protocol(model_dir: &Path) -> Result<Box<dyn ModelProtocol>, ProtocolError> {
+        Ok(Box::new(Qwen4Protocol::new(model_dir)?))
+    }
+}
+
+static MODEL_API: KestrelModelApi = kestrel_model_package::api::<Qwen38Package>();
 
 /// # Safety
 ///
@@ -72,43 +133,7 @@ pub unsafe extern "C" fn kestrel_model_plugin_query_v1(
     want_minor: u32,
     out: *mut KestrelModelPluginInfo,
 ) -> KestrelStatus {
-    if want_major != KESTREL_MODEL_ABI_MAJOR || want_minor != KESTREL_MODEL_ABI_MINOR {
-        return KESTREL_ERR_UNSUPPORTED;
-    }
-    if out.is_null() {
-        return KESTREL_ERR_INVALID_ARG;
-    }
-    // SAFETY: `out` is non-null. Read only struct_size before writing within it.
-    let caller_size = unsafe { (*out).struct_size };
-    if (caller_size as usize) < KESTREL_MODEL_PLUGIN_INFO_SIZE as usize {
-        return KESTREL_ERR_INVALID_ARG;
-    }
-    let mut info = KestrelModelPluginInfo {
-        struct_size: kestrel_model_abi::KESTREL_MODEL_PLUGIN_INFO_SIZE,
-        abi_major: KESTREL_MODEL_ABI_MAJOR,
-        abi_minor: KESTREL_MODEL_ABI_MINOR,
-        reserved0: 0,
-        name: [0; 64],
-        package_version: [0; 32],
-        model_family: [0; 64],
-        architecture: [0; 64],
-        capability_mask: CAPABILITY_MASK,
-        reserved1: 0,
-    };
-    copy_fixed(&mut info.name, PLUGIN_NAME);
-    copy_fixed(&mut info.package_version, PACKAGE_VERSION);
-    copy_fixed(&mut info.model_family, MODEL_FAMILY);
-    copy_fixed(&mut info.architecture, MODEL_ARCHITECTURE);
-    // SAFETY: caller validated struct_size >= KESTREL_MODEL_PLUGIN_INFO_SIZE;
-    // copy the full current struct.
-    unsafe {
-        std::ptr::copy_nonoverlapping(
-            (&info as *const KestrelModelPluginInfo).cast::<u8>(),
-            out.cast::<u8>(),
-            std::mem::size_of::<KestrelModelPluginInfo>(),
-        )
-    };
-    KESTREL_OK
+    unsafe { kestrel_model_package::query_v1::<Qwen38Package>(want_major, want_minor, out) }
 }
 
 /// # Safety
@@ -123,31 +148,7 @@ pub unsafe extern "C" fn kestrel_model_plugin_open_v1(
     plugin_out: *mut *mut KestrelModelPlugin,
     api_out: *mut *const KestrelModelApi,
 ) -> KestrelStatus {
-    if abi_major != KESTREL_MODEL_ABI_MAJOR || abi_minor != KESTREL_MODEL_ABI_MINOR {
-        return KESTREL_ERR_UNSUPPORTED;
-    }
-    if plugin_out.is_null() || api_out.is_null() {
-        return KESTREL_ERR_INVALID_ARG;
-    }
-    let handle = Box::new(Qwen38PluginHandle { _private: 0 });
-    let raw = Box::into_raw(handle).cast::<KestrelModelPlugin>();
-    // SAFETY: both out pointers are non-null and valid.
-    unsafe {
-        *plugin_out = raw;
-        *api_out = &MODEL_API;
-    }
-    KESTREL_OK
-}
-
-unsafe extern "C" fn plugin_release(plugin: *mut KestrelModelPlugin) -> KestrelStatus {
-    if plugin.is_null() {
-        return KESTREL_ERR_INVALID_ARG;
-    }
-    // SAFETY: pointer was produced by Box::into_raw in open and is released once.
-    unsafe {
-        drop(Box::from_raw(plugin.cast::<Qwen38PluginHandle>()));
-    }
-    KESTREL_OK
+    unsafe { kestrel_model_package::open_v1(&MODEL_API, abi_major, abi_minor, plugin_out, api_out) }
 }
 
 #[cfg(test)]
@@ -167,7 +168,7 @@ mod tests {
 
     use super::{
         CAPABILITY_MASK, MODEL_API, MODEL_ARCHITECTURE, MODEL_FAMILY, PACKAGE_VERSION, PLUGIN_NAME,
-        kestrel_model_plugin_open_v1, kestrel_model_plugin_query_v1, plugin_release,
+        kestrel_model_plugin_open_v1, kestrel_model_plugin_query_v1,
     };
 
     const MANIFEST_JSON: &str = include_str!("../../model.json");
@@ -281,10 +282,8 @@ mod tests {
             },
             KESTREL_ERR_UNSUPPORTED
         );
-        assert_eq!(
-            unsafe { plugin_release(null_mut()) },
-            KESTREL_ERR_INVALID_ARG
-        );
+        let release = MODEL_API.plugin_release.expect("release entry");
+        assert_eq!(unsafe { release(null_mut()) }, KESTREL_ERR_INVALID_ARG);
     }
 
     #[test]
@@ -327,7 +326,8 @@ mod tests {
         assert!(table.protocol_output_parser_create.is_some());
         assert!(table.output_parser_destroy.is_some());
         assert!(table.output_parser_push.is_some());
-        assert_eq!(unsafe { plugin_release(plugin) }, KESTREL_OK);
+        let release = table.plugin_release.expect("release entry");
+        assert_eq!(unsafe { release(plugin) }, KESTREL_OK);
     }
 
     #[test]

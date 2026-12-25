@@ -11,16 +11,18 @@
 use std::path::PathBuf;
 
 use kestrel_kv::{HybridCheckpointLevel, RadixEvictionPolicy};
+use kestrel_model_package::options::{
+    mib_to_bytes, parse_options_object, path_option, string_option, u64_option, usize_option,
+};
 use kestrel_model_qwen4::engine::{Qwen4EngineConfig, Qwen4RuntimeOptions};
 use kestrel_model_qwen4::qwen4::{
     Qwen4KvQuant, Qwen4KvTierConfig, Qwen4LoadOptions, Qwen4OffloadConfig, Qwen4WeightQuant,
 };
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 pub(super) const DEFAULT_PREFILL_CHUNK_TOKENS: usize = 512;
 pub(super) const DEFAULT_PREFIX_STATE_SLOTS: usize = 4;
 pub(super) const DEFAULT_POST_LOAD_VRAM_RESERVE_BYTES: u64 = 512 * 1024 * 1024;
-const MIB: u64 = 1024 * 1024;
 
 pub(super) struct BaseCreateConfig {
     pub(super) max_context: usize,
@@ -196,65 +198,9 @@ fn resolve_tiers(
     Ok(tier_configs)
 }
 
-fn parse_options_object(options_json: &[u8]) -> Result<Map<String, Value>, String> {
-    if options_json.is_empty() {
-        return Ok(Map::new());
-    }
-    let text = std::str::from_utf8(options_json)
-        .map_err(|error| format!("options_json is not valid UTF-8: {error}"))?;
-    let value: Value = serde_json::from_str(text)
-        .map_err(|error| format!("options_json is not valid JSON: {error}"))?;
-    match value {
-        Value::Object(map) => Ok(map),
-        _ => Err("options_json must be a JSON object".to_string()),
-    }
-}
-
-fn u64_option(key: &str, value: &Value) -> Result<u64, String> {
-    match value {
-        Value::Number(number) => number
-            .as_u64()
-            .ok_or_else(|| format!("{key} must be a non-negative integer")),
-        Value::String(text) => text
-            .trim()
-            .parse::<u64>()
-            .map_err(|_| format!("{key} must be a non-negative integer, got '{text}'")),
-        _ => Err(format!("{key} must be a non-negative integer")),
-    }
-}
-
-fn usize_option(key: &str, value: &Value) -> Result<usize, String> {
-    let raw = u64_option(key, value)?;
-    let max = u64::try_from(usize::MAX).unwrap_or(u64::MAX);
-    if raw > max {
-        return Err(format!("{key} value {raw} does not fit in usize"));
-    }
-    usize::try_from(raw).map_err(|_| format!("{key} value {raw} does not fit in usize"))
-}
-
-fn string_option(key: &str, value: &Value) -> Result<String, String> {
-    match value {
-        Value::String(text) => Ok(text.clone()),
-        _ => Err(format!("{key} must be a string")),
-    }
-}
-
-fn path_option(key: &str, value: &Value) -> Result<PathBuf, String> {
-    let text = string_option(key, value)?;
-    if text.trim().is_empty() {
-        return Err(format!("{key} must not be empty"));
-    }
-    Ok(PathBuf::from(text))
-}
-
 fn quant_option(key: &str, value: &Value) -> Result<Qwen4WeightQuant, String> {
     let text = string_option(key, value)?;
     Qwen4WeightQuant::parse(&text).map_err(|message| format!("{key}: {message}"))
-}
-
-fn mib_to_bytes(key: &str, mb: u64) -> Result<u64, String> {
-    mb.checked_mul(MIB)
-        .ok_or_else(|| format!("{key} value {mb} MiB overflows u64 bytes"))
 }
 
 #[cfg(test)]
