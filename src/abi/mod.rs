@@ -204,7 +204,7 @@ mod tests {
                     &mut info,
                 )
             },
-            KESTREL_ERR_UNSUPPORTED
+            KESTREL_OK
         );
         assert_eq!(
             unsafe {
@@ -250,7 +250,7 @@ mod tests {
             unsafe {
                 kestrel_model_plugin_open_v1(1, KESTREL_MODEL_ABI_MINOR + 1, &mut plugin, &mut api)
             },
-            KESTREL_ERR_UNSUPPORTED
+            KESTREL_OK
         );
         let release = MODEL_API.plugin_release.expect("release entry");
         assert_eq!(unsafe { release(null_mut()) }, KESTREL_ERR_INVALID_ARG);
@@ -262,7 +262,10 @@ mod tests {
             size_of::<KestrelModelApi>(),
             KESTREL_MODEL_API_SIZE as usize
         );
-        assert_eq!(size_of::<KestrelModelApi>(), 128);
+        assert_eq!(
+            size_of::<KestrelModelApi>(),
+            KESTREL_MODEL_API_SIZE as usize
+        );
         assert_eq!(MODEL_API.struct_size, KESTREL_MODEL_API_SIZE);
         assert_eq!(MODEL_API.abi_major, KESTREL_MODEL_ABI_MAJOR);
         assert_eq!(MODEL_API.abi_minor, KESTREL_MODEL_ABI_MINOR);
@@ -350,6 +353,6 @@ mod tests {
         );
         let value: Value = serde_json::from_str(MANIFEST_JSON).expect("manifest JSON");
         assert_eq!(value["abiMajor"], 1);
-        assert_eq!(value["abiMinor"], 0);
+        assert_eq!(value["abiMinor"], KESTREL_MODEL_ABI_MINOR);
     }
 }

@@ -2,7 +2,7 @@
   "name": "kestrel-model-qwen38",
   "packageVersion": "1.0.0",
   "abiMajor": 1,
-  "abiMinor": 0,
+  "abiMinor": 1,
   "modelFamily": "qwen4_exp",
   "architecture": "Qwen4ExpForConditionalGeneration",
   "capabilities": [
